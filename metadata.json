@@ -1,0 +1,8 @@
+
+{
+  "name": "MeetAction AI",
+  "description": "Real-time meeting assistant that transcribes audio, extracts action items, identifies deadlines, and drafts follow-up emails instantly.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}

@@ -6,7 +6,7 @@ import {
   MeetingAnalysis, 
   ConnectionStatus 
 } from './types';
-import { analyzeMeeting } from './services/geminiService';
+import { analyzeMeeting, getLiveToken, requestMeetingAccess } from './services/geminiService';
 import { encode } from './utils/audio-helpers';
 
 type AppStep = 'landing' | 'meeting' | 'results';
@@ -132,7 +132,7 @@ const App: React.FC = () => {
       setStep('meeting');
       setStatus(ConnectionStatus.CONNECTING);
 
-      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+      requestMeetingAccess();
       const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
       audioContextRef.current = audioContext;
       const mixedDest = audioContext.createMediaStreamDestination();
@@ -169,6 +169,8 @@ const App: React.FC = () => {
         }
       }
 
+      const token = await getLiveToken();
+      const ai = new GoogleGenAI({ apiKey: token, httpOptions: { apiVersion: 'v1alpha' } });
       const sessionPromise = ai.live.connect({
         model: 'gemini-2.5-flash-native-audio-preview-12-2025',
         callbacks: {

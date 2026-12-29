@@ -30,6 +30,9 @@ const App: React.FC = () => {
   const [audioLevel, setAudioLevel] = useState(0);
 
   const sessionRef = useRef<any>(null);
+  const stoppingRef = useRef(false);
+  const lastTranscriptAt = useRef(0);
+  const [isStopping, setIsStopping] = useState(false);
   const timerRef = useRef<number | null>(null);
   const fullTranscriptRef = useRef<string>('');
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -129,6 +132,9 @@ const App: React.FC = () => {
       setShowSetup(false);
       setTranscript([]);
       fullTranscriptRef.current = '';
+      stoppingRef.current = false;
+      lastTranscriptAt.current = 0;
+      setIsStopping(false);
       setAnalysis(null);
       setElapsedTime(0);
       setStep('meeting');
@@ -182,6 +188,7 @@ const App: React.FC = () => {
             const mixedSource = audioContext.createMediaStreamSource(mixedDest.stream);
             
             scriptProcessor.onaudioprocess = (e) => {
+              if (stoppingRef.current) return;
               const inputData = e.inputBuffer.getChannelData(0);
               const int16 = new Int16Array(inputData.length);
               for (let i = 0; i < inputData.length; i++) {
@@ -203,7 +210,8 @@ const App: React.FC = () => {
             if (message.serverContent?.inputTranscription) {
               const text = message.serverContent.inputTranscription.text;
               if (text) {
-                fullTranscriptRef.current += text + ' ';
+                fullTranscriptRef.current += text;
+                lastTranscriptAt.current = Date.now();
                 setTranscript(prev => {
                   const entry: TranscriptEntry = { 
                     id: Date.now().toString(), 
@@ -211,7 +219,7 @@ const App: React.FC = () => {
                     timestamp: new Date(), 
                     speaker: 'user' 
                   };
-                  return [...prev, entry];
+                  return prev.length ? [{ ...prev[0], text: fullTranscriptRef.current }] : [entry];
                 });
               }
             }
@@ -229,7 +237,7 @@ const App: React.FC = () => {
         config: {
           responseModalities: [Modality.AUDIO],
           inputAudioTranscription: {},
-          systemInstruction: "You are an invisible scribe. Transcribe the incoming meeting audio perfectly including all speakers. Do not provide any spoken responses."
+          systemInstruction: "You are an invisible scribe. Transcribe incoming meeting audio faithfully, including all speakers. Do not provide spoken responses." + (roster.trim() ? " Participant spelling reference only: " + roster.trim() : "")
         }
       });
 
@@ -244,12 +252,28 @@ const App: React.FC = () => {
   };
 
   const endMeeting = async () => {
+    if (stoppingRef.current) return;
+    stoppingRef.current = true;
+    setIsStopping(true);
     setStatus(ConnectionStatus.IDLE);
-    try { sessionRef.current?.close(); } catch { /* already disconnected */ }
+    releaseMeetingAudio();
+    const session = sessionRef.current;
+    if (session) {
+      try {
+        session.sendRealtimeInput({ audioStreamEnd: true });
+        const started = Date.now();
+        while (Date.now() - started < 8000) {
+          await new Promise(resolve => setTimeout(resolve, 200));
+          if (Date.now() - started >= 2500 && Date.now() - lastTranscriptAt.current >= 2000) break;
+        }
+      } catch { /* preserve received transcript */ }
+    }
+    try { session?.close(); } catch { /* already disconnected */ }
     sessionRef.current = null;
     releaseMeetingAudio();
     setReviewText(fullTranscriptRef.current.trim());
     setStep('review');
+    setIsStopping(false);
   };
 
   const generateReviewedSummary = async () => {
@@ -373,12 +397,13 @@ const App: React.FC = () => {
               <div className="p-10 border-t border-slate-50 bg-white/80 backdrop-blur-sm">
                 <button 
                   onClick={endMeeting}
+                  disabled={isStopping || status === ConnectionStatus.CONNECTING}
                   className="w-full py-8 bg-slate-900 text-white rounded-[2rem] font-black text-2xl hover:bg-red-600 transition-all shadow-xl hover:-translate-y-1 flex items-center justify-center gap-4 active:scale-95"
                 >
                   <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
                     <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8 7a1 1 0 00-1 1v4a1 1 0 001 1h4a1 1 0 001-1V8a1 1 0 00-1-1H8z" clipRule="evenodd" />
                   </svg>
-                  Stop & Review Transcript
+                  {isStopping ? 'Finalizing transcript…' : 'Stop & Review Transcript'}
                 </button>
               </div>
             </div>
@@ -439,6 +464,8 @@ const App: React.FC = () => {
               <div className="space-y-8">
                 <div className="space-y-4">
                   <h4 className="text-lg font-black text-slate-900 tracking-tight">Participant Audio</h4>
+                  <label className="block text-xs font-bold">Participant names (optional)</label>
+                  <input className="w-full border rounded-xl p-3" value={roster} onChange={e => setRoster(e.target.value)} placeholder="Names separated by commas" maxLength={2000} />
                   <p className="text-slate-500 font-medium text-xs leading-relaxed">
                     Capture incoming voices from Zoom, Teams, or Google Meet tabs.
                   </p>

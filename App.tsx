@@ -11,6 +11,20 @@ import { encode } from './utils/audio-helpers';
 
 type AppStep = 'landing' | 'meeting' | 'review' | 'results';
 
+
+function correctParticipantNames(text: string, roster: string): string {
+  const names = [...new Set(roster.split(/[,;\n]/).map(n=>n.trim()).filter(n=>/^[\p{L}][\p{L}'’-]{2,}$/u.test(n)))];
+  const norm=(v:string)=>v.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase();
+  const phon=(v:string)=>norm(v).replace(/ph/g,'f').replace(/ee|ea|ai|ay|ey|ie|ii/g,'i').replace(/ou|oo/g,'u').replace(/[^a-z]/g,'').replace(/[aeiouy]/g,'').replace(/(.)\1+/g,'$1');
+  const distance=(a:string,b:string)=>{let row=Array.from({length:b.length+1},(_,i)=>i);for(let i=1;i<=a.length;i++){const next=[i];for(let j=1;j<=b.length;j++)next[j]=Math.min(next[j-1]+1,row[j]+1,row[j-1]+(a[i-1]===b[j-1]?0:1));row=next;}return row[b.length];};
+  return text.replace(/\b([A-Z][a-z]{2,})(?=\s+(?:will|shall|agreed to|is responsible for|has agreed to|needs to)\b)/g,(word)=>{
+    if(names.some(n=>norm(n)===norm(word)))return word;
+    const key=phon(word);if(key.length<2)return word;
+    const candidates=names.filter(n=>{const p=phon(n);return p.length>=2 && (p===key || (Math.min(p.length,key.length)>=2 && distance(p,key)<=1 && distance(norm(n),norm(word))<=2));});
+    return candidates.length===1?candidates[0]:word;
+  });
+}
+
 const App: React.FC = () => {
   const [step, setStep] = useState<AppStep>('landing');
   const [showSetup, setShowSetup] = useState(false);
@@ -293,7 +307,7 @@ const App: React.FC = () => {
     try { session?.close(); } catch { /* already disconnected */ }
     sessionRef.current = null;
     releaseMeetingAudio();
-    setReviewText(fullTranscriptRef.current.trim());
+    setReviewText(correctParticipantNames(fullTranscriptRef.current.trim(), roster));
     setStep('review');
     setIsStopping(false);
   };
@@ -303,7 +317,7 @@ const App: React.FC = () => {
     setIsAnalyzing(true);
     
     try {
-      const text = reviewText.trim();
+      const text = correctParticipantNames(reviewText.trim(), roster);
       if (!text || text.length < 10) {
         throw new Error("The transcription is too short to analyze. Make sure audio was being captured correctly.");
       }

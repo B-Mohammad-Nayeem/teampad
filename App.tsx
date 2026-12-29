@@ -92,7 +92,8 @@ const App: React.FC = () => {
 
   const refreshDevices = async () => {
     try {
-      await navigator.mediaDevices.getUserMedia({ audio: true });
+      const permissionStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      permissionStream.getTracks().forEach(t => t.stop());
       const allDevices = await navigator.mediaDevices.enumerateDevices();
       const audioIn = allDevices.filter(d => d.kind === 'audioinput');
       setDevices(audioIn);
@@ -152,6 +153,7 @@ const App: React.FC = () => {
             const systemSource = audioContext.createMediaStreamSource(systemStream);
             systemSource.connect(mixedDest);
           } else {
+            systemStream.getTracks().forEach(t => t.stop());
             alert("Warning: No tab audio detected. Make sure you checked 'Also share tab audio' in the share dialog.");
           }
         } catch (e) {
@@ -171,7 +173,8 @@ const App: React.FC = () => {
               const inputData = e.inputBuffer.getChannelData(0);
               const int16 = new Int16Array(inputData.length);
               for (let i = 0; i < inputData.length; i++) {
-                int16[i] = inputData[i] * 32768;
+                const sample = Math.max(-1, Math.min(1, inputData[i]));
+                int16[i] = sample < 0 ? sample * 32768 : sample * 32767;
               }
               const pcmBase64 = encode(new Uint8Array(int16.buffer));
               sessionPromise.then(session => {

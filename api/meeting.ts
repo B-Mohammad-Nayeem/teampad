@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual, createHmac, createPublicKey, verify, randomBytes } from 'node:crypto';
 import { GoogleGenAI, Type } from '@google/genai';
 
 
@@ -71,6 +71,25 @@ async function analyzeMeetingOnServer(transcript: string): Promise<MeetingAnalys
 }
 
 
+
+const sessionAge = 86400;
+function sign(value: string, secret: string) { return createHmac('sha256', secret).update('teampad-session-v1:' + value).digest('base64url'); }
+function equal(a: string,b: string) { const x=Buffer.from(a), y=Buffer.from(b); return x.length===y.length && timingSafeEqual(x,y); }
+function cookie(req:any,name:string) { return String(req.headers.cookie || '').split(';').map((v:string)=>v.trim()).find((v:string)=>v.startsWith(name+'='))?.slice(name.length+1) || ''; }
+function setCookie(res:any,name:string,value:string,age:number) { res.setHeader('Set-Cookie', name+'='+value+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age='+age); }
+function session(req:any,secret:string) { try { const [p,s,...rest]=cookie(req,'__Host-teampad').split('.'); if(rest.length || !p || !s || !equal(s,sign(p,secret))) return null; const v=JSON.parse(Buffer.from(p,'base64url').toString()); return v.exp>Date.now()/1000 && typeof v.sub==='string' ? v : null; } catch { return null; } }
+async function googleIdentity(token:string,clientId:string,nonce:string) {
+ const [h,p,s,...rest]=token.split('.'); if(rest.length || !h || !p || !s || token.length>12000) throw Error('Invalid token');
+ const header=JSON.parse(Buffer.from(h,'base64url').toString()), claims=JSON.parse(Buffer.from(p,'base64url').toString());
+ if(header.alg!=='RS256' || typeof header.kid!=='string') throw Error('Invalid algorithm');
+ const response=await fetch('https://www.googleapis.com/oauth2/v3/certs',{signal:AbortSignal.timeout(5000)}); if(!response.ok) throw Error('Keys unavailable');
+ const jwk=(await response.json()).keys.find((k:any)=>k.kid===header.kid && k.kty==='RSA');
+ if(!jwk || !verify('RSA-SHA256',Buffer.from(h+'.'+p),createPublicKey({key:jwk,format:'jwk'}),Buffer.from(s,'base64url'))) throw Error('Invalid signature');
+ const now=Date.now()/1000;
+ if(!['accounts.google.com','https://accounts.google.com'].includes(claims.iss) || claims.aud!==clientId || typeof claims.exp!=='number' || claims.exp<=now || typeof claims.iat!=='number' || claims.iat>now+60 || !nonce || claims.nonce!==nonce || claims.email_verified!==true || typeof claims.sub!=='string' || typeof claims.email!=='string') throw Error('Invalid claims');
+ return {sub:claims.sub,email:claims.email,name:typeof claims.name==='string'?claims.name:claims.email,exp:Math.floor(now)+sessionAge};
+}
+
 export default async function handler(req: any, res: any) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
@@ -79,9 +98,22 @@ export default async function handler(req: any, res: any) {
   if (!secret || secret.length < 32 || !key) return res.status(503).json({ error: 'Server not configured' });
   const supplied = Buffer.from(String(req.headers.authorization || ''));
   const expected = Buffer.from('Bearer ' + secret);
-  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return res.status(401).json({ error: 'Unauthorized' });
+
   try {
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
+    const origin=req.headers.origin;
+    if(origin && origin!=='https://'+req.headers.host) return res.status(403).json({error:'Invalid origin'});
+    const user=session(req,secret), clientId=process.env.GOOGLE_CLIENT_ID;
+    if(body?.action==='auth-status') {
+      const nonce=randomBytes(32).toString('base64url'); setCookie(res,'__Host-teampad-nonce',nonce,600);
+      return res.status(200).json({user,clientId,nonce});
+    }
+    if(body?.action==='auth-login') {
+      if(!clientId || typeof body.credential!=='string') return res.status(400).json({error:'Invalid login'});
+      try { const identity=await googleIdentity(body.credential,clientId,cookie(req,'__Host-teampad-nonce')); const p=Buffer.from(JSON.stringify(identity)).toString('base64url'); res.setHeader('Set-Cookie',['__Host-teampad='+p+'.'+sign(p,secret)+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age='+sessionAge,'__Host-teampad-nonce=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0']); return res.status(200).json({user:identity}); } catch { return res.status(401).json({error:'Google verification failed'}); }
+    }
+    if(body?.action==='auth-logout') { setCookie(res,'__Host-teampad','',0); return res.status(200).json({ok:true}); }
+    if(!user && (supplied.length!==expected.length || !timingSafeEqual(supplied,expected))) return res.status(401).json({error:'Unauthorized'});
     if (body?.action === 'analyze') {
       if (typeof body.transcript !== 'string' || !body.transcript.trim() || body.transcript.length > 200000) return res.status(400).json({ error: 'Invalid transcript' });
       return res.status(200).json(await analyzeMeetingOnServer(body.transcript));

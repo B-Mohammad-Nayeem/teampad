@@ -6,7 +6,7 @@ import {
   MeetingAnalysis, 
   ConnectionStatus 
 } from './types';
-import { analyzeMeeting, getLiveToken, requestMeetingAccess } from './services/geminiService';
+import { analyzeMeeting, getLiveToken, requestMeetingAccess, authRequest, setGoogleSession } from './services/geminiService';
 import { encode } from './utils/audio-helpers';
 
 type AppStep = 'landing' | 'meeting' | 'review' | 'results';
@@ -14,6 +14,22 @@ type AppStep = 'landing' | 'meeting' | 'review' | 'results';
 const App: React.FC = () => {
   const [step, setStep] = useState<AppStep>('landing');
   const [showSetup, setShowSetup] = useState(false);
+  const [account,setAccount]=useState<{name:string;email:string}|null>(null);
+  const [authConfig,setAuthConfig]=useState<{clientId:string;nonce:string}|null>(null);
+  const [authError,setAuthError]=useState('');
+  const [authLoading,setAuthLoading]=useState(true);
+  const googleButton=useRef<HTMLDivElement>(null);
+  const refreshAuth=async()=>{try {const data=await authRequest('auth-status');setAccount(data.user||null);setGoogleSession(!!data.user);setAuthConfig(data.clientId?{clientId:data.clientId,nonce:data.nonce}:null);setAuthError('');}catch{setAuthError('Google sign-in unavailable. Retry or use your access token.');}finally{setAuthLoading(false);}};
+  useEffect(()=>{void refreshAuth();},[]);
+  useEffect(()=>{
+    if(account || !authConfig || step!=='landing') return;
+    let cancelled=false;
+    const render=()=>{if(cancelled || !googleButton.current)return; const gis=(window as any).google?.accounts?.id;if(!gis){setAuthError('Google sign-in could not load.');return;} gis.initialize({client_id:authConfig.clientId,nonce:authConfig.nonce,callback:async(response:any)=>{try{const data=await authRequest('auth-login',response.credential);setGoogleSession(true);setAccount(data.user);setAuthError('');}catch{await refreshAuth();setAuthError('Google sign-in failed. Please try again.');}}});googleButton.current.replaceChildren();gis.renderButton(googleButton.current,{theme:'outline',size:'large',text:'continue_with',shape:'pill'});};
+    if((window as any).google?.accounts?.id)render();else{let script=document.querySelector<HTMLScriptElement>('script[src="https://accounts.google.com/gsi/client"]');if(!script){script=document.createElement('script');script.src='https://accounts.google.com/gsi/client';script.async=true;document.head.appendChild(script);}script.addEventListener('load',render,{once:true});script.addEventListener('error',()=>{if(!cancelled)setAuthError('Google sign-in could not load.');},{once:true});}
+    return()=>{cancelled=true;};
+  },[account,authConfig,step]);
+  const logout=async()=>{try{await authRequest('auth-logout');(window as any).google?.accounts?.id?.disableAutoSelect();setGoogleSession(false);setAccount(null);setShowSetup(false);await refreshAuth();}catch{setAuthError('Logout failed. Please retry.');}};
+
   const [status, setStatus] = useState<ConnectionStatus>(ConnectionStatus.IDLE);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [analysis, setAnalysis] = useState<MeetingAnalysis | null>(null);
@@ -335,9 +351,12 @@ const App: React.FC = () => {
                 Turn Conversations <br/>into <span className="text-transparent bg-clip-text bg-gradient-to-r from-indigo-600 to-violet-600">Action</span>.
               </h1>
               <p className="text-lg md:text-xl text-slate-500 mb-12 leading-relaxed max-w-2xl mx-auto font-medium">
-                High-fidelity transcription for every participant. Zero token costs. Professional follow-ups drafted instantly.
+                High-fidelity transcription for every participant. Professional follow-ups drafted instantly.
               </p>
+              {account ? <div className="mb-5 text-sm text-slate-600">Signed in as {account.email} <button className="ml-3 underline" onClick={logout}>Sign out</button></div> : <div className="mb-5 flex flex-col items-center gap-3">{authLoading ? <span>Checking sign-in…</span> : <div ref={googleButton}/>}<button className="text-sm underline text-slate-500" onClick={()=>setShowSetup(true)}>Use access token instead</button></div>}
+              {authError && <p role="alert" className="mb-4 text-red-600">{authError} <button className="underline" onClick={refreshAuth}>Retry</button></p>}
               <button 
+                disabled={!account}
                 onClick={() => setShowSetup(true)}
                 className="group px-12 py-7 bg-indigo-600 text-white rounded-[2rem] font-black text-xl hover:bg-indigo-700 transition-all shadow-2xl hover:shadow-indigo-200 hover:-translate-y-1 flex items-center gap-4 active:scale-95"
               >

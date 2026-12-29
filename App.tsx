@@ -9,7 +9,7 @@ import {
 import { analyzeMeeting, getLiveToken, requestMeetingAccess } from './services/geminiService';
 import { encode } from './utils/audio-helpers';
 
-type AppStep = 'landing' | 'meeting' | 'results';
+type AppStep = 'landing' | 'meeting' | 'review' | 'results';
 
 const App: React.FC = () => {
   const [step, setStep] = useState<AppStep>('landing');
@@ -20,6 +20,8 @@ const App: React.FC = () => {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);
   const [editedEmail, setEditedEmail] = useState('');
+  const [roster, setRoster] = useState('');
+  const [reviewText, setReviewText] = useState('');
   
   // Setup State
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -246,20 +248,25 @@ const App: React.FC = () => {
     try { sessionRef.current?.close(); } catch { /* already disconnected */ }
     sessionRef.current = null;
     releaseMeetingAudio();
+    setReviewText(fullTranscriptRef.current.trim());
+    setStep('review');
+  };
+
+  const generateReviewedSummary = async () => {
     setStep('results');
     setIsAnalyzing(true);
     
     try {
-      const text = fullTranscriptRef.current.trim();
+      const text = reviewText.trim();
       if (!text || text.length < 10) {
         throw new Error("The transcription is too short to analyze. Make sure audio was being captured correctly.");
       }
-      const result = await analyzeMeeting(text);
+      const result = await analyzeMeeting(roster.trim() ? 'Participant name reference (not evidence of assignments): ' + roster.trim() + '\n\nMeeting transcript:\n' + text : text);
       setAnalysis(result);
       setEditedEmail(result.emailDraft);
     } catch (err: any) { 
       alert(err.message || "Analysis failed."); 
-      setStep('landing'); 
+      setStep('review'); 
     } finally { 
       setIsAnalyzing(false); 
     }
@@ -371,13 +378,24 @@ const App: React.FC = () => {
                   <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
                     <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8 7a1 1 0 00-1 1v4a1 1 0 001 1h4a1 1 0 001-1V8a1 1 0 00-1-1H8z" clipRule="evenodd" />
                   </svg>
-                  Generate Summary
+                  Stop & Review Transcript
                 </button>
               </div>
             </div>
           </div>
         )}
         
+        {step === 'review' && (
+          <section className="w-full max-w-4xl mx-auto p-8 space-y-6">
+            <h2 className="text-3xl font-black">Review transcript</h2>
+            <p className="text-slate-500">Correct names, dates and missing details before generating the summary.</p>
+            <label className="block font-bold">Participant names (optional)</label>
+            <input className="w-full border rounded-xl p-4" value={roster} onChange={e => setRoster(e.target.value)} placeholder="Names separated by commas" maxLength={2000} />
+            <label className="block font-bold">Meeting transcript</label>
+            <textarea className="w-full border rounded-xl p-4 min-h-[300px]" value={reviewText} onChange={e => setReviewText(e.target.value)} />
+            <button disabled={reviewText.trim().length < 10} onClick={generateReviewedSummary} className="w-full bg-indigo-600 text-white rounded-xl p-5 font-bold disabled:opacity-50">Generate Summary</button>
+          </section>
+        )}
         {step === 'results' && <ResultsView analysis={analysis} isAnalyzing={isAnalyzing} editedEmail={editedEmail} setEditedEmail={setEditedEmail} setStep={setStep} />}
       </main>
 

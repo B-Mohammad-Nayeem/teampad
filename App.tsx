@@ -256,7 +256,7 @@ const App: React.FC = () => {
         config: {
           responseModalities: [Modality.AUDIO],
           inputAudioTranscription: {},
-          systemInstruction: "You are an invisible scribe. Transcribe incoming meeting audio faithfully, including all speakers. Do not provide spoken responses." + (roster.trim() ? " Participant spelling reference only: " + roster.trim() : "")
+          systemInstruction: "You are an invisible scribe. Transcribe incoming meeting audio faithfully, including all speakers, Indian English and other English accents, multilingual speech and proper names. Preserve spoken names rather than substituting similar English words. Never invent missing names. Do not provide spoken responses." + (roster.trim() ? " Participant spelling reference only (match acoustically, never infer assignments): " + roster.trim() : "")
         }
       });
 
@@ -284,9 +284,9 @@ const App: React.FC = () => {
       try {
         session.sendRealtimeInput({ audioStreamEnd: true });
         const started = Date.now();
-        while (Date.now() - started < 8000) {
+        while (Date.now() - started < 12000) {
           await new Promise(resolve => setTimeout(resolve, 200));
-          if (Date.now() - started >= 2500 && Date.now() - lastTranscriptAt.current >= 2000) break;
+          if (Date.now() - started >= 5000 && Date.now() - lastTranscriptAt.current >= 3500) break;
         }
       } catch { /* preserve received transcript */ }
     }
@@ -438,9 +438,9 @@ const App: React.FC = () => {
         {step === 'review' && (
           <section className="w-full max-w-4xl mx-auto p-8 space-y-6">
             <h2 className="text-3xl font-black">Review transcript</h2>
-            <p className="text-slate-500">Correct names, dates and missing details before generating the summary.</p>
+            <p className="text-slate-500">Check names carefully, especially unfamiliar or similar-sounding names. Correct uncertain names, dates and missing details before generating the summary.</p>
             <label className="block font-bold">Participant names (optional)</label>
-            <input className="w-full border rounded-xl p-4" value={roster} onChange={e => setRoster(e.target.value)} placeholder="Names separated by commas" maxLength={2000} />
+            <input className="w-full border rounded-xl p-4" value={roster} onChange={e => setRoster(e.target.value)} placeholder="Participant names, e.g. Nayeem, Rahul, Priya" maxLength={2000} />
             <label className="block font-bold">Meeting transcript</label>
             <textarea className="w-full border rounded-xl p-4 min-h-[300px]" value={reviewText} onChange={e => setReviewText(e.target.value)} />
             <button disabled={reviewText.trim().length < 10} onClick={generateReviewedSummary} className="w-full bg-indigo-600 text-white rounded-xl p-5 font-bold disabled:opacity-50">Generate Summary</button>
@@ -490,7 +490,7 @@ const App: React.FC = () => {
                 <div className="space-y-4">
                   <h4 className="text-lg font-black text-slate-900 tracking-tight">Participant Audio</h4>
                   <label className="block text-xs font-bold">Participant names (optional)</label>
-                  <input className="w-full border rounded-xl p-3" value={roster} onChange={e => setRoster(e.target.value)} placeholder="Names separated by commas" maxLength={2000} />
+                  <input className="w-full border rounded-xl p-3" value={roster} onChange={e => setRoster(e.target.value)} placeholder="Participant names, e.g. Nayeem, Rahul, Priya" maxLength={2000} />
                   <p className="text-slate-500 font-medium text-xs leading-relaxed">
                     Capture incoming voices from Zoom, Teams, or Google Meet tabs.
                   </p>

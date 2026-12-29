@@ -159,19 +159,22 @@ const App: React.FC = () => {
       requestMeetingAccess();
       const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
       audioContextRef.current = audioContext;
+      await audioContext.resume();
       const mixedDest = audioContext.createMediaStreamDestination();
+      const micGain = audioContext.createGain();
+      micGain.connect(mixedDest);
 
       const micStream = await navigator.mediaDevices.getUserMedia({ 
         audio: { 
           deviceId: selectedMic ? { exact: selectedMic } : undefined,
           echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
+          noiseSuppression: !isSystemAudioEnabled,
+          autoGainControl: !isSystemAudioEnabled
         } 
       });
       streamsRef.current.push(micStream);
       const micSource = audioContext.createMediaStreamSource(micStream);
-      micSource.connect(mixedDest);
+      micSource.connect(micGain);
 
       if (isSystemAudioEnabled) {
         try {
@@ -183,7 +186,11 @@ const App: React.FC = () => {
           if (systemStream.getAudioTracks().length > 0) {
             streamsRef.current.push(systemStream);
             const systemSource = audioContext.createMediaStreamSource(systemStream);
-            systemSource.connect(mixedDest);
+            const systemGain = audioContext.createGain();
+            micGain.gain.value = 0.5;
+            systemGain.gain.value = 0.5;
+            systemSource.connect(systemGain);
+            systemGain.connect(mixedDest);
           } else {
             systemStream.getTracks().forEach(t => t.stop());
             alert("Warning: No tab audio detected. Make sure you checked 'Also share tab audio' in the share dialog.");
@@ -193,6 +200,22 @@ const App: React.FC = () => {
         }
       }
 
+      const pendingAudio: string[] = [];
+      let liveSession: any = null;
+      const processor = audioContext.createScriptProcessor(4096, 1, 1);
+      const mixedSource = audioContext.createMediaStreamSource(mixedDest.stream);
+      const silent = audioContext.createGain(); silent.gain.value = 0;
+      mixedSource.connect(processor); processor.connect(silent); silent.connect(audioContext.destination);
+      processor.onaudioprocess = (e) => {
+        if (stoppingRef.current) return;
+        const input = e.inputBuffer.getChannelData(0);
+        const ratio = audioContext.sampleRate / 16000;
+        const pcm = new Int16Array(Math.floor(input.length / ratio));
+        for(let i=0;i<pcm.length;i++){ const pos=i*ratio; const j=Math.floor(pos); const frac=pos-j; const v=Math.max(-1,Math.min(1,input[j]*(1-frac)+(input[Math.min(j+1,input.length-1)]||0)*frac)); pcm[i]=v<0?v*32768:v*32767; }
+        const data=encode(new Uint8Array(pcm.buffer));
+        if(liveSession){try{liveSession.sendRealtimeInput({media:{data,mimeType:'audio/pcm;rate=16000'}});}catch{releaseMeetingAudio();setStatus(ConnectionStatus.ERROR);}}
+        else {pendingAudio.push(data);if(pendingAudio.length>Math.ceil(30*audioContext.sampleRate/4096))pendingAudio.shift();}
+      };
       const token = await getLiveToken();
       const ai = new GoogleGenAI({ apiKey: token, httpOptions: { apiVersion: 'v1alpha' } });
       const sessionPromise = ai.live.connect({
@@ -200,27 +223,7 @@ const App: React.FC = () => {
         callbacks: {
           onopen: () => {
             setStatus(ConnectionStatus.CONNECTED);
-            const scriptProcessor = audioContext.createScriptProcessor(4096, 1, 1);
-            const mixedSource = audioContext.createMediaStreamSource(mixedDest.stream);
-            
-            scriptProcessor.onaudioprocess = (e) => {
-              if (stoppingRef.current) return;
-              const inputData = e.inputBuffer.getChannelData(0);
-              const int16 = new Int16Array(inputData.length);
-              for (let i = 0; i < inputData.length; i++) {
-                const sample = Math.max(-1, Math.min(1, inputData[i]));
-                int16[i] = sample < 0 ? sample * 32768 : sample * 32767;
-              }
-              const pcmBase64 = encode(new Uint8Array(int16.buffer));
-              sessionPromise.then(session => {
-                session.sendRealtimeInput({
-                  media: { data: pcmBase64, mimeType: 'audio/pcm;rate=16000' }
-                });
-              }).catch(() => { releaseMeetingAudio(); setStatus(ConnectionStatus.ERROR); });
-            };
-            
-            mixedSource.connect(scriptProcessor);
-            scriptProcessor.connect(audioContext.destination);
+
           },
           onmessage: (message: LiveServerMessage) => {
             if (message.serverContent?.inputTranscription) {
@@ -258,6 +261,9 @@ const App: React.FC = () => {
       });
 
       sessionRef.current = await sessionPromise;
+      liveSession = sessionRef.current;
+      for(const data of pendingAudio) liveSession.sendRealtimeInput({media:{data,mimeType:'audio/pcm;rate=16000'}});
+      pendingAudio.length=0;
     } catch (err) {
       releaseMeetingAudio();
       console.error("Failed to start meeting:", err);

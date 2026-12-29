@@ -114,6 +114,14 @@ const App: React.FC = () => {
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
+  const releaseMeetingAudio = () => {
+    streamsRef.current.forEach(stream => stream.getTracks().forEach(track => track.stop()));
+    streamsRef.current = [];
+    const context = audioContextRef.current;
+    audioContextRef.current = null;
+    if (context && context.state !== 'closed') void context.close().catch(() => {});
+  };
+
   const startMeeting = async () => {
     try {
       setShowSetup(false);
@@ -181,7 +189,7 @@ const App: React.FC = () => {
                 session.sendRealtimeInput({
                   media: { data: pcmBase64, mimeType: 'audio/pcm;rate=16000' }
                 });
-              });
+              }).catch(() => { releaseMeetingAudio(); setStatus(ConnectionStatus.ERROR); });
             };
             
             mixedSource.connect(scriptProcessor);
@@ -206,12 +214,13 @@ const App: React.FC = () => {
           },
           onerror: (e) => {
             console.error("Gemini Live API Error:", e);
+            releaseMeetingAudio();
             setStatus(ConnectionStatus.ERROR);
             if (e.toString().includes("demand")) {
               alert("Gemini is currently under high demand. Please try again in a few minutes.");
             }
           },
-          onclose: () => setStatus(ConnectionStatus.IDLE)
+          onclose: () => { releaseMeetingAudio(); setStatus(ConnectionStatus.IDLE); }
         },
         config: {
           responseModalities: [Modality.AUDIO],
@@ -222,6 +231,7 @@ const App: React.FC = () => {
 
       sessionRef.current = await sessionPromise;
     } catch (err) {
+      releaseMeetingAudio();
       console.error("Failed to start meeting:", err);
       setStatus(ConnectionStatus.ERROR);
       setStep('landing');
@@ -231,10 +241,9 @@ const App: React.FC = () => {
 
   const endMeeting = async () => {
     setStatus(ConnectionStatus.IDLE);
-    if (sessionRef.current) sessionRef.current.close();
-    if (audioContextRef.current) audioContextRef.current.close();
-    streamsRef.current.forEach(s => s.getTracks().forEach(t => t.stop()));
-    streamsRef.current = [];
+    try { sessionRef.current?.close(); } catch { /* already disconnected */ }
+    sessionRef.current = null;
+    releaseMeetingAudio();
     setStep('results');
     setIsAnalyzing(true);
     
